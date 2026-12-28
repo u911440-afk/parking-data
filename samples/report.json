@@ -1,0 +1,55 @@
+{
+ "tp_desc": {
+  "bytes": 2926896,
+  "rows": 1792,
+  "keys": [
+   "accessibility_elevator",
+   "address",
+   "aed_equipment",
+   "area",
+   "cellsignal_enhancement",
+   "chargingstation",
+   "child_pickup_area",
+   "entrancecoord",
+   "fareinfo",
+   "handicap_discount",
+   "handicap_first",
+   "id",
+   "maxinfo",
+   "name",
+   "payex",
+   "phone_charge",
+   "pregnancy_first",
+   "ptype",
+   "servicetime",
+   "summary",
+   "taxi_onehr_free",
+   "tel",
+   "totalbus",
+   "totalcar",
+   "totallargemotor",
+   "totalmotor",
+   "tw97x",
+   "tw97y",
+   "type",
+   "type2"
+  ]
+ },
+ "nt_desc": {
+  "rows": 1333
+ },
+ "tp_avail": {
+  "bytes": 695974
+ },
+ "nt_avail": {
+  "bytes": 35993
+ },
+ "nt_road": {
+  "tested_areacode": "65000010"
+ },
+ "tiles": {
+  "files": 224,
+  "taipei": 1792,
+  "newtaipei": 1324
+ }
+}
