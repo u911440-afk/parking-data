@@ -1,0 +1,160 @@
+name: update-parking-data
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 19 * * 0"   # 每週一 03:17 (台灣時間)
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: build data
+        run: |
+          cat > /tmp/build.py <<'PY'
+          import json, math, os, re, urllib.request, urllib.parse
+          import xml.etree.ElementTree as ET
+
+          TP = "https://tcgbusfs.blob.core.windows.net/blobtcmsv/"
+          NT = "https://data.ntpc.gov.tw/api/datasets/"
+          NT_DESC = "b1464ef0-9c7c-4a6f-abf7-6bdf32847e68"
+          NT_AVAIL = "e09b35a5-a738-48cc-b0f5-570b67ad9c78"
+          NT_ROAD = "54a507c4-c038-41b5-bf60-bbecb9d052c6"
+          report = {}
+          os.makedirs("samples", exist_ok=True)
+
+          def get(url):
+              req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+              with urllib.request.urlopen(req, timeout=90) as r:
+                  return r.read()
+
+          def save(name, text):
+              with open("samples/" + name, "w", encoding="utf-8") as f:
+                  f.write(text[:20000])
+
+          def attempt(name, fn):
+              try:
+                  return fn()
+              except Exception as e:
+                  report[name] = "ERROR " + repr(e)[:300]
+                  return None
+
+          # TWD97 TM2 (中央經線 121) -> WGS84
+          def to_wgs84(x, y):
+              a, f = 6378137.0, 1 / 298.257222101
+              k0, lon0, x0 = 0.9999, math.radians(121), x - 250000.0
+              e2 = f * (2 - f); ep2 = e2 / (1 - e2)
+              e1 = (1 - math.sqrt(1 - e2)) / (1 + math.sqrt(1 - e2))
+              mu = (y / k0) / (a * (1 - e2/4 - 3*e2**2/64 - 5*e2**3/256))
+              p = (mu + (3*e1/2 - 27*e1**3/32) * math.sin(2*mu)
+                      + (21*e1**2/16 - 55*e1**4/32) * math.sin(4*mu)
+                      + (151*e1**3/96) * math.sin(6*mu))
+              c = ep2 * math.cos(p)**2; t = math.tan(p)**2
+              n = a / math.sqrt(1 - e2 * math.sin(p)**2)
+              r = a * (1 - e2) / (1 - e2 * math.sin(p)**2)**1.5
+              d = x0 / (n * k0)
+              lat = p - (n * math.tan(p) / r) * (d**2/2
+                    - (5 + 3*t + 10*c - 4*c*c - 9*ep2) * d**4/24
+                    + (61 + 90*t + 298*c + 45*t*t - 252*ep2 - 3*c*c) * d**6/720)
+              lon = lon0 + (d - (1 + 2*t + c) * d**3/6
+                    + (5 - 2*c + 28*t - 3*c*c + 8*ep2 + 24*t*t) * d**5/120) / math.cos(p)
+              return math.degrees(lat), math.degrees(lon)
+
+          def record(city, d):
+              try:
+                  lat, lon = to_wgs84(float(d["tw97x"]), float(d["tw97y"]))
+              except (KeyError, ValueError, TypeError):
+                  return None
+              if not (24.65 <= lat < 25.35 and 121.25 <= lon < 122.05):
+                  return None
+              ev = {k: v for k, v in d.items() if "charg" in k and v not in (None, "", "0", 0)}
+              return {"c": city, "i": str(d.get("id", "")), "n": d.get("name", ""),
+                      "a": round(lat, 5), "o": round(lon, 5),
+                      "f": str(d.get("payex") or "")[:120],
+                      "t": d.get("totalcar", ""), "ev": ev}
+
+          def taipei_desc():
+              raw = get(TP + "TCMSV_alldesc.xml")
+              root = ET.fromstring(raw)
+              rows, shown = [], 0
+              for el in root.iter():
+                  d = {ch.tag.lower(): (ch.text or "").strip() for ch in el}
+                  if "tw97x" in d:
+                      rows.append(d)
+                      if shown < 3 or ("charg" in ET.tostring(el, encoding="unicode").lower() and shown < 6):
+                          save("tp_desc_%d.xml" % shown, ET.tostring(el, encoding="unicode"))
+                          shown += 1
+              report["tp_desc"] = {"bytes": len(raw), "rows": len(rows),
+                                   "keys": sorted({k for d in rows for k in d})}
+              return [r for r in (record("T", d) for d in rows) if r]
+
+          def taipei_avail():
+              raw = get(TP + "TCMSV_allavailable.xml")
+              text = raw.decode("utf-8", "replace")
+              save("tp_avail_head.xml", text[:6000])
+              i = text.lower().find("charg")
+              if i >= 0:
+                  save("tp_avail_charge.xml", text[max(0, i - 2000):i + 4000])
+              report["tp_avail"] = {"bytes": len(raw)}
+
+          def ntpc(ds, size=1000):
+              rows = []
+              for page in range(10):
+                  part = json.loads(get(NT + ds + "/json?page=%d&size=%d" % (page, size)))
+                  if not part:
+                      break
+                  rows += [{k.lower(): v for k, v in d.items()} for d in part]
+              return rows
+
+          def ntpc_desc():
+              rows = ntpc(NT_DESC)
+              save("nt_desc.json", json.dumps(rows[:3], ensure_ascii=False, indent=1))
+              report["nt_desc"] = {"rows": len(rows)}
+              return [r for r in (record("N", d) for d in rows) if r]
+
+          def ntpc_avail():
+              raw = get(NT + NT_AVAIL + "/json?page=0&size=1000")
+              save("nt_avail.json", raw.decode("utf-8", "replace")[:1500])
+              report["nt_avail"] = {"bytes": len(raw)}
+
+          def ntpc_road():
+              raw = get(NT + NT_ROAD + "/json?page=0&size=3").decode("utf-8", "replace")
+              save("nt_road.json", raw)
+              code = json.loads(raw)[0].get("areacode", "")
+              q = urllib.parse.urlencode({"$filter": "areacode eq %s" % code, "size": 5},
+                                         quote_via=urllib.parse.quote, safe="$")
+              save("nt_road_filter.json", get(NT + NT_ROAD + "/json?" + q).decode("utf-8", "replace"))
+              report["nt_road"] = {"tested_areacode": code}
+
+          tp = attempt("tp_desc", taipei_desc)
+          nt = attempt("nt_desc", ntpc_desc)
+          attempt("tp_avail", taipei_avail)
+          attempt("nt_avail", ntpc_avail)
+          attempt("nt_road", ntpc_road)
+
+          if tp and nt:
+              tiles = {(y, x): [] for y in range(493, 507) for x in range(2425, 2441)}
+              for r in tp + nt:
+                  key = (math.floor(r["a"] * 20), math.floor(r["o"] * 20))
+                  if key in tiles:
+                      tiles[key].append(r)
+              os.makedirs("data", exist_ok=True)
+              for (y, x), rows in tiles.items():
+                  with open("data/%d_%d.json" % (y, x), "w", encoding="utf-8") as f:
+                      json.dump(rows, f, ensure_ascii=False, separators=(",", ":"))
+              report["tiles"] = {"files": len(tiles), "taipei": len(tp), "newtaipei": len(nt)}
+
+          with open("samples/report.json", "w", encoding="utf-8") as f:
+              json.dump(report, f, ensure_ascii=False, indent=1)
+          print(json.dumps(report, ensure_ascii=False))
+          PY
+          python3 /tmp/build.py
+      - name: commit
+        run: |
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add samples
+          [ -d data ] && git add data
+          git diff --cached --quiet || git commit -m "update parking data"
+          git push
